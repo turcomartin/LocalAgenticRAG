@@ -1,95 +1,91 @@
-# Intro
-The following collection of notebooks show how to create your own Graph Based RAG agent. The great thing about using a graph approach is that it allows you to customize the behaviour of your AI agent and don't depend on the obscure details of a wrapper. Giving you, almost 100% of the control. A 100% framework free version is possible but it will take significant time to re-design some pieces from scratch.
+# Local Agentic RAG
 
-This entire project was done using local LLM in a Macbook Air M2.
-The latest version of Llama 3.1 was used and the novel **json mode** made some parts of the process much easier.
+Six notebooks that show you how to build your own RAG agent as a graph, and how to measure it. Everything runs on your machine, with no API key.
 
-Also the model **Mistral Instruct** in its 7B version was used to aid in the question/answer generation dataset for the evaluation dataset.
+I like the graph approach because you decide each step of the agent, instead of depending on the hidden details of a wrapper. You could do it with no framework at all, but some pieces would take a long time to rebuild.
 
+I ran the whole project on a MacBook Air M2, with these models in [Ollama](https://ollama.com):
 
-# Notebooks
-There are 6 notebooks in the __notebooks__ folder.
+- **Llama 3.1** writes the answers. Its JSON mode made the routing and grading steps much easier.
+- **Mistral Instruct (7B)** writes the questions and answers for the evaluation set.
+- **nomic-embed-text** makes the embeddings.
 
-### 1 - Database Construction
+The agent answers questions about the *Age of Empires II* manual.
 
-The first notebooks shows how to create 4 differente databases with different indexing methods each.
+> [!NOTE]
+> This is from August 2024. The libraries have changed a lot since then, so read it to learn the ideas, and expect to adjust the imports if you run it today.
 
-- BDM25
-- TF-IDF
-- Chroma
-- FAISS
+## The notebooks
 
+Open them in order. They are in [`notebooks/`](notebooks/).
 
-The first step was to parse and chunk the document. For that I used the **RecursiveCharacterSplitter** to generate chunks of even size and allow some overlapping. 
+### 1. Build the databases
 
-These chunks were vectorized using a locally hosted embeddings model called **nomic-embed-text**. Benchmarks indicate that it surpasses
-the OpenAI models **text-embedding-ada-002** and **text-embedding-3-small**. They also have a smaller dense representation being almost half the size.
+[1-database_construction.ipynb](notebooks/1-database_construction.ipynb)
 
-### 2 - Simple Querying
-Once the different vectorstores were created and saved. I went ahead and try them out of the box. In order to get some baseline measurements and a feeling for their performance.
+You split the manual into chunks of 450 characters, with 50 of overlap, and index them in four ways: BM25, TF-IDF, Chroma and FAISS. BM25 can't be saved to disk with LangChain, so the next notebooks use the other three.
 
-The documents were fed alongside its page number, it's nice to query the database and get a response with references on it so we can look them up later. Like in the example.
+### 2. Ask simple questions
 
-```
-This extract is from page 2
+[2-simple_querying.ipynb](notebooks/2-simple_querying.ipynb)
 
-Once the different vectorstores were created and saved. I went ahead and try them out of the box. In order to get some baseline measurements and a feeling for their performance.
+You try each database as it comes, to get a first feeling for how it does. Each chunk keeps its page number, so you can look the answer up in the manual.
 
-This extract is from page 4
+### 3. Create the evaluation set
 
-The documents were fed alongside its page number, it's nice to query the database and get a response with references on it so we can look them up later.
+[3-evaluation_dataset_creation.ipynb](notebooks/3-evaluation_dataset_creation.ipynb)
 
-```
-### 3 - Creating the evalution dataset
-In this stage I used Mistral Instruct to generate question and answers pairs from randomly drawn chunks of text. The quality of the questions formulated was superb.
+Mistral writes a question and an answer for 30 random chunks. I removed 5 by hand because they were poor, partly due to how the PDF was read, so 25 are left. Have a look at the prompt if you want to see how the questions are made.
 
-I recommend looking at the prompt to learn how they were constructed.
+### 4. Answer the evaluation set
 
+[4-evaluation.ipynb](notebooks/4-evaluation.ipynb)
 
-### 4 - Evaluation
-In notebook number 4 I execute the questions on the evaluation dataset to get the answers out of the Basic Agents created in the notebook number 2. All of them were executed under same temperature 0 conditions and with the same model.
+The simple agents from notebook 2 answer the 25 questions, all with the same model.
 
+### 5. Build the agent
 
-### 5 - Agentic RAG
-Below there is a desing made by me a complete Agentic RAG implementation using **LangGraph**, a graph based agent design tool made by **LangChain**. It allows to use to define nodes, conditional edges and pipeline nodes. 
+[5-agentic_rag.ipynb](notebooks/5-agentic_rag.ipynb)
 
-A routing step was included at the beginning of the graph because not all questions require a retrieval step. 
-In the case that retrieval is needed a Hybrid retrieve involving FAISS and TF-IDF vectorstores was put in place. 
+Here you build the full agent with [LangGraph](https://www.langchain.com/langgraph). This is the design I had in mind. The safety check, HyDE and the loop that corrects an answer are not built:
 
-![alt text](image-1.png)
+![Design of the agent](image-1.png)
 
-Some pieces to furhter develop are areas such as Guardrails, HyDE and self-reflection that were not implemetented in this version.
+This is what the notebook does:
 
-Here is the **LangGraph** representation of it
-![alt text](rag-graph.jpeg)
+1. **Route:** small talk goes straight to a chat answer, because not every message needs a search.
+2. **Rewrite:** a follow-up question becomes one that makes sense alone.
+3. **Retrieve:** FAISS and TF-IDF search together.
+4. **Grade the chunks:** the ones that don't help with the question are dropped.
+5. **Answer and check:** the agent checks that the answer is supported by the text and that it answers the question. If not, it falls back to a chat answer.
 
-The memory was treated a separate object, not using **LangGraph** native mechanism because it is still buggy. I opted out for using a traditional approach and just storing the messages one by one in a separate array. These would have to be stored in an external database anyway as the entire agent is actually stateless. 
+<img src="rag-graph.jpeg" alt="The same agent as a LangGraph graph" width="300">
 
-Re-Ranking was put in place to filter out those chunks that were retrieved but not relevant to the user's query. 
+The chat history is a simple list outside the graph. The agent keeps no state, so in a real app you would save the history in a database.
 
-One of the biggest drawbacks of using a local LLM is that, depending on your computing power, inference can take a significant amount of time. In my case a single run of the agent took about 20 senconds. That might be fine in a personal use case, just running a thing on your laptop. For a user based product I would a more powerful alternative cloud based alternative. 
+One run took about 20 seconds on my laptop. That's fine for personal use. For a product with users I would pick a faster model in the cloud.
 
-At the end of the notebook I run the evaluation test again and get ready to make some measurements in the following and final notebook.
+### 6. Measure it
 
-### 6 -  Metrics
+[6-metrics.ipynb](notebooks/6-metrics.ipynb)
 
-Some 4 famous metrics have been by the evaluation framework RAGAS.
-![alt text](image-2.png)
+I used [RAGAS](https://github.com/explodinggradients/ragas). It was almost impossible to run all its metrics with a local model, so the comparison uses only one, **answer similarity**:
 
-However one must be careful at the time of using any evaluation framework because we must measure in order to optimize a certain metric. 
+| Method | Answer similarity |
+| --- | --- |
+| FAISS | 0.92 |
+| Chroma | 0.91 |
+| Agent | 0.90 |
+| TF-IDF | 0.90 |
 
-There are some other tools like
+So the agent didn't win here. The questions ask for single facts, and that isn't where an agent helps most. A fair test would use whole conversations, and I didn't build that one.
 
-https://github.com/Marker-Inc-Korea/AutoRAG
+## What I would add
 
-That take measurements of the RAG performance in order to propose different RAG architectures that will fit better the training data (q/a pairs made beforehand)
+I would start with the three pieces missing from the design: the safety check, HyDE and the correction loop. If you want to compare many RAG designs on your own data, take a look at [AutoRAG](https://github.com/Marker-Inc-Korea/AutoRAG).
 
-I found almost impossible to run the entire RAGAS pipeline on a local LLM. I had restrain myself to just measure **answer similarity**, which, in all cases resulted in a score of about 0.9 without significant changes between the different methods. 
+Thank you for making it this far. I hope you learn something along the way. I certainly did 😄
 
-Does that mean that the agent based method is not better? No, because the evaluation dataset was directed towards topic specific questions and not a conversation. A different evaluation approach should be taken for those casee.
+## License
 
-
-# Final Remarks
-Locally hosted LLMs are just going to get better. NVIDIA just released a version of Llama 3.1 half the original size. Tools to construct this agents are still in their early stages and change very quickly, thus, unrealiable for their use in industry. 
-
-Thank you for making it this far and I hope you learnt something along the way. Certainly I did 😄
+[MIT](LICENSE)
